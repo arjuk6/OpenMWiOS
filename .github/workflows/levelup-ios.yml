@@ -1,0 +1,65 @@
+name: OpenMW Level Up viewport
+on:
+  push:
+    branches: [codex/levelup-viewport-1126]
+permissions:
+  contents: read
+concurrency:
+  group: openmw-levelup-1126
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'arjuk6/OpenMWiOS' && contains(github.event.head_commit.message, '[levelup-build]')
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Verify source and free hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT}" = github-hosted
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          git merge-base --is-ancestor 4246357006c3a96fac91a2d84910fcb86549502c HEAD
+          git diff --exit-code 4246357006c3a96fac91a2d84910fcb86549502c -- ios-deps ios/project.yml apps/openmw/mwrender
+          mkdir -p log/levelup
+          clang++ -std=c++17 validation/levelup-viewport/test_viewportfit.cpp -o /tmp/viewportfit
+          /tmp/viewportfit | tee log/levelup/geometry-tests.txt
+      - name: Host build tools
+        run: |
+          brew install cmake ninja meson xcodegen pkgconf python@3.14 bison@3.8
+          echo "$(brew --prefix python@3.14)/libexec/bin" >> "$GITHUB_PATH"
+      - name: Build and verify unsigned arm64 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' 'APP_NAME=OpenMW Zink Touch' 'BUNDLE_ID=org.openmw.ios.zinktouch' > ios/build.config
+          ./build-ios.sh build device --release --unsigned 2>&1 | tee log/levelup/build.log
+          ./build-ios.sh ipa --release --unsigned
+          python3 validation/levelup-viewport/package.py
+      - name: Collect build identity
+        if: always()
+        run: |
+          mkdir -p log/levelup
+          git rev-parse HEAD > log/levelup/source.txt
+          xcodebuild -version > log/levelup/xcode.txt
+          xcrun --sdk iphoneos --show-sdk-version > log/levelup/sdk.txt
+          if [ -f log/levelup/build.log ]; then
+            tail -n 1500 log/levelup/build.log > log/levelup/build-tail.txt
+            gzip log/levelup/build.log
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: OpenMW-LevelUp-${{ github.run_id }}
+          path: |
+            DerivedData/levelup-artifact/
+            log/levelup/
+          retention-days: 7
+          if-no-files-found: error
